@@ -1,3 +1,18 @@
-organization_id  = ""
-dev_api_key      = ""
-dev_workspace_id = ""
+# Template for the shared, git-ignored file "terraform.tfvars" at the repository root.
+# Copy it to terraform.tfvars and fill in the values. Never commit the real file.
+#
+# Both configurations read this single file:
+#   terraform -chdir=bootstrap plan -var-file=../terraform.tfvars
+#   terraform -chdir=dev       plan -var-file=../terraform.tfvars
+# A variable that a configuration does not declare is ignored with a warning.
+
+# Used by bootstrap/ and dev/ (organization UUID, from the Claude Console).
+organization_id = ""
+
+# Used by dev/ only: API key scoped to the dev workspace, created by hand in the
+# Claude Console once bootstrap/ has created that workspace.
+dev_api_key = ""
+
+# The former "dev_workspace_id" variable is no longer needed: dev/ reads the
+# workspace ID from the bootstrap/ state. If your terraform.tfvars still has it,
+# it is ignored (with a warning).
