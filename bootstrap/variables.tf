@@ -6,5 +6,5 @@ variable "organization_id" {
 variable "deletion_protection" {
   type        = bool
   default     = true
-  description = "Value of deletion_protection on every workspace. Keep true. Pass -var=\"deletion_protection=false\" to apply and then destroy the lab (see README, \"Destroying the lab\")."
+  description = "Value of deletion_protection on every workspace. Keep true. Pass -var=\"deletion_protection=false\" to apply and then destroy the lab (see README.md, section \"Détruire le laboratoire\")."
 }

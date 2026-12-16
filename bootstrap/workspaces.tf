@@ -55,7 +55,7 @@ resource "anthropic_workspace" "prd" {
 
   # Second safety net, on top of deletion_protection: Terraform itself rejects
   # any plan that would destroy or replace this workspace. To destroy the lab,
-  # change this value to false first (see README, "Destroying the lab").
+  # change this value to false first (see README.md, section "Détruire le laboratoire").
   lifecycle {
     prevent_destroy = true
   }
