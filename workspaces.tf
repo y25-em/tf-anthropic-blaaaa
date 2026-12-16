@@ -1,4 +1,5 @@
 resource "anthropic_workspace" "dev" {
+  provider      = anthropic.admin
   name          = "dev"
   display_color = "#00ff48"
 
@@ -11,6 +12,7 @@ resource "anthropic_workspace" "dev" {
 }
 
 resource "anthropic_workspace" "stg" {
+  provider      = anthropic.admin
   name          = "stg"
   display_color = "#ff9900"
 
@@ -23,6 +25,7 @@ resource "anthropic_workspace" "stg" {
 }
 
 resource "anthropic_workspace" "qual" {
+  provider      = anthropic.admin
   name          = "qual"
   display_color = "#ae00ff"
 
@@ -35,6 +38,7 @@ resource "anthropic_workspace" "qual" {
 }
 
 resource "anthropic_workspace" "prd" {
+  provider      = anthropic.admin
   name          = "prd"
   display_color = "#ff0000"
 
