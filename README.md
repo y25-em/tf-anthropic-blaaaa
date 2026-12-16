@@ -3,8 +3,8 @@
 Terraform lab that manages the Anthropic (Claude) platform using the official
 [`anthropics/anthropic`](https://registry.terraform.io/providers/anthropics/anthropic/latest/docs) provider.
 
-It creates four Anthropic **workspaces**, then a **Managed Agent** and a **Cloud Environment** in the
-`dev` workspace. The project is deliberately small and explicit: it is intended for learning and
+It creates four Anthropic **workspaces**, then a Python code review **Managed Agent**, its **Cloud Environment**,
+and its **skill** in the `dev` workspace. The project is deliberately small and explicit: it is intended for learning and
 experimentation, not for managing production infrastructure.
 
 > **Beta provider.** Resources and their arguments may change between versions.
@@ -40,6 +40,7 @@ experimentation, not for managing production infrastructure.
 | **Anthropic workspace** | Isolated space within an Anthropic organization (API keys, agents, limits). Not to be confused with *Terraform workspaces*, which are not used here. |
 | **Managed Agent** | Claude agent hosted by Anthropic: a model, a system prompt, and tools. |
 | **Cloud Environment** | Isolated container in which the agent's tools run. |
+| **Skill** | Versioned set of instructions (a `SKILL.md` file) that the agent loads when a task matches its description. |
 | **`ant` profile** | Connection configuration saved by the `ant` CLI (`ant auth login`). |
 | **Deletion protection** | Provider safeguard: it refuses to destroy or replace a resource while this protection is enabled. |
 
@@ -48,7 +49,7 @@ experimentation, not for managing production infrastructure.
 The project contains **two independent Terraform configurations**, each with its own state:
 
 ```
-bootstrap/  ──apply──▶  4 workspaces  ──(local state read by dev/)──▶  dev/  ──apply──▶  agent + environment
+bootstrap/  ──apply──▶  4 workspaces  ──(local state read by dev/)──▶  dev/  ──apply──▶  agent + environment + skill
 (admin profile)                                                      (dev workspace API key)
 ```
 
@@ -81,6 +82,8 @@ into two configurations ("Use a workspace that Terraform creates").
     ├── locals.tf                # shared metadata
     ├── agents.tf                # the Managed Agent
     ├── environments.tf          # the Cloud Environment
+    ├── skills.tf                # the code-review skill (uploads skills/code-review/)
+    ├── skills/code-review/SKILL.md  # review method, allowed commands, report format
     └── outputs.tf               # agent and environment IDs
 ```
 
@@ -112,8 +115,9 @@ Each workspace has the `project`, `env`, `team`, and `managed_by` tags.
 
 | Terraform resource | Anthropic name | Role |
 |---|---|---|
-| `anthropic_beta_environment.dev` | `ant-tf-lab-dev-env` | Cloud container, **limited** network: package managers allowed + 4 hosts (`registry.terraform.io`, `developer.hashicorp.com`, `github.com`, `platform.claude.com`) |
-| `anthropic_beta_agent.dev` | `ant-tf-lab-dev-assistant` | Model `claude-sonnet-5-5`, `medium` effort, "Terraform and cloud technical assistant" system prompt, built-in tools with `web_search` and `web_fetch` **disabled** |
+| `anthropic_beta_environment.dev` | `ant-tf-lab-dev-env` | Python code review sandbox, **limited** network: package managers allowed + 2 hosts (`github.com`, `codeload.github.com`); pinned review tools (`ruff`, `mypy`, `bandit`, `pip-audit`, `pytest`, `pytest-cov`, `pytest-timeout`, `uv`) and `git` |
+| `anthropic_beta_skill.code_review` | `code-review` | Python code review skill uploaded from `dev/skills/code-review/` |
+| `anthropic_beta_agent.dev` | `ant-tf-lab-dev-assistant` | Model `claude-sonnet-5-5`, `medium` effort, read-only "Python code review assistant" system prompt, `code-review` skill attached. Tools: `read`, `glob`, `grep`, and `bash` run without confirmation; `edit`, `write`, `web_search`, and `web_fetch` are **disabled** (see [Limitations and precautions](#limitations-and-precautions)) |
 
 The agent and environment have `metadata` with the same keys and values as the `dev` workspace tags
 (these two resources use a `metadata` argument rather than `tags`).
@@ -134,7 +138,7 @@ required_providers {
 | Directory | Alias | Authentication | Used by |
 |---|---|---|---|
 | `bootstrap/` | `anthropic.admin` | `ant` profile named `admin` (organization credentials) | the 4 workspaces |
-| `dev/` | `anthropic.dev` | dev workspace API key + `workspace_id` read from bootstrap | the agent and environment |
+| `dev/` | `anthropic.dev` | dev workspace API key + `workspace_id` read from bootstrap | the agent, environment, and skill |
 
 There is **no default provider**: each resource explicitly specifies its provider
 (`provider = anthropic.admin` or `provider = anthropic.dev`). This is intentional, so that no resource
@@ -213,7 +217,7 @@ There is **no remote backend**. Each configuration keeps its state in its own di
 
 ```
 bootstrap/terraform.tfstate     # workspaces
-dev/terraform.tfstate           # agent + environment
+dev/terraform.tfstate           # agent + environment + skill
 ```
 
 - These files are ignored by Git (`*.tfstate`, `*.tfstate.*`). **Back them up** (outside the repository):
@@ -247,7 +251,7 @@ In the Claude Console, open the `dev` workspace, create an API key, and copy it 
 ```bash
 terraform -chdir=dev init
 terraform -chdir=dev validate
-terraform -chdir=dev plan  -var-file=../terraform.tfvars             # 2 resources: environment + agent
+terraform -chdir=dev plan  -var-file=../terraform.tfvars             # 3 resources: environment + skill + agent
 terraform -chdir=dev apply -var-file=../terraform.tfvars
 terraform -chdir=dev output
 ```
@@ -281,7 +285,7 @@ then steps 1 through 4 of the procedure above (create a new API key, since the o
 Two independent safeguards:
 
 1. **`deletion_protection`** (provider-specific). Available on `anthropic_workspace`,
-   `anthropic_beta_agent`, and `anthropic_beta_environment`. While it is `true`, the provider refuses to
+   `anthropic_beta_agent`, `anthropic_beta_environment`, and `anthropic_beta_skill`. While it is `true`, the provider refuses to
    destroy or **replace** the resource. It is read from the *state*: a single `apply` cannot
    disable it *and* destroy the resource. It defaults to `true`; this project sets it explicitly
    on every resource through the `deletion_protection` variable (default: `true`).
@@ -298,9 +302,9 @@ The principle: remove the protections, then destroy resources **in reverse creat
 (`dev/` before `bootstrap/`), because `dev/` needs the state and workspace from `bootstrap/`.
 
 > Destroying a workspace or agent **archives it** (it is no longer usable); destroying an environment
-> deletes it. Keep the dev workspace API key until the end of step A.
+> deletes it, and destroying the skill deletes every published version of it. Keep the dev workspace API key until the end of step A.
 
-### A. dev/ (agent + environment)
+### A. dev/ (agent, environment, skill)
 
 ```bash
 # 1. Disable protection (in-place update, nothing is destroyed). Review the plan:
@@ -354,15 +358,23 @@ In the old `terraform.tfvars`, the `dev_workspace_id` line is no longer needed (
   written for 0.1.0 therefore will not work as is. Keep `~> 0.2.0` and read the
   [changelog](https://github.com/anthropics/terraform-provider-anthropic/blob/main/CHANGELOG.md) before
   upgrading; always commit `.terraform.lock.hcl`.
-- **Every agent change publishes a new version** on the server (`version` attribute).
+- **Every agent change publishes a new version** on the server (`version` attribute). Likewise, every
+  change to `dev/skills/code-review/SKILL.md` publishes a new skill version on the next `apply`.
 - **`destroy` archives** the workspaces and agent instead of deleting them. I have not been able to
   verify whether an archived workspace's name can be reused immediately when rebuilding: if creation
   fails because of the name, check the Console.
 - **Limited networking also applies to the agent's web tools**: with limited networking, `web_search` and
   `web_fetch` can only reach hosts in `allowed_hosts` (package manager access does not count
   here). Both tools are disabled in the current agent configuration.
-- **Tool permissions**: the toolset's default policy (`always_allow`) is set explicitly
-  in `dev/agents.tf`. It does not override settings configured at the *session* level.
+- **Tool permissions**: the agent runs unattended, so `bash` uses `always_allow`, and so do `read`,
+  `glob`, and `grep`. `edit`, `write`, and the web tools are disabled, and any other tool falls back
+  to the default `always_ask`. These settings do not override those configured at the *session* level.
+- **`bash` without confirmation is not safe on its own.** The repository under review is untrusted, and
+  running its tests runs its code. Limits come from the combination of the sandbox (limited networking:
+  package registries and the hosts in `allowed_hosts`), the system prompt, and the skill. The skill installs
+  dependencies from wheels only, never builds or installs the reviewed project, and does not run its task
+  runners or scripts (`make`, `tox`, `nox`, `pre-commit`, `setup.py`). Package registries remain reachable:
+  only review code you are allowed to run in this sandbox.
 - **Local state**: no locking, no encryption, no sharing between people.
 - **Credentials on the machine**: provisioners and other providers in a configuration can read
   credentials from your environment. Only run trusted code.
