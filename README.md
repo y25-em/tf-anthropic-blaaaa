@@ -1,400 +1,400 @@
 # tf-anthropic-blaaaa
 
-Laboratoire Terraform qui pilote la plateforme Anthropic (Claude) avec le provider officiel
-[`anthropics/anthropic`](https://registry.terraform.io/providers/anthropics/anthropic/latest/docs).
+Terraform lab that manages the Anthropic (Claude) platform using the official
+[`anthropics/anthropic`](https://registry.terraform.io/providers/anthropics/anthropic/latest/docs) provider.
 
-Il crée quatre **workspaces** Anthropic, puis, dans le workspace `dev`, un **Managed Agent** et un
-**Cloud Environment**. Le projet est volontairement petit et explicite : il sert à apprendre et à
-expérimenter, pas à gérer une production.
+It creates four Anthropic **workspaces**, then a **Managed Agent** and a **Cloud Environment** in the
+`dev` workspace. The project is deliberately small and explicit: it is intended for learning and
+experimentation, not for managing production infrastructure.
 
-> **Provider en bêta.** Les ressources et leurs arguments peuvent changer d'une version à l'autre.
-> Ce dépôt est figé sur la série `0.2.0` (voir [Limitations et précautions](#limitations-et-précautions)).
+> **Beta provider.** Resources and their arguments may change between versions.
+> This repository is pinned to the `0.2.0` series (see [Limitations and precautions](#limitations-and-precautions)).
 
-## Sommaire
+## Table of contents
 
-1. [Vocabulaire](#vocabulaire)
+1. [Terminology](#terminology)
 2. [Architecture](#architecture)
-3. [Ressources créées](#ressources-créées)
-4. [Providers et alias](#providers-et-alias)
-5. [Prérequis et installation](#prérequis-et-installation)
-6. [Authentification Anthropic](#authentification-anthropic)
-7. [Variables et secrets](#variables-et-secrets)
-8. [States locaux](#states-locaux)
-9. [Procédure : bootstrap puis dev](#procédure--bootstrap-puis-dev)
-10. [Reconstruire le laboratoire de zéro](#reconstruire-le-laboratoire-de-zéro)
-11. [Protection contre la suppression](#protection-contre-la-suppression)
-12. [Détruire le laboratoire](#détruire-le-laboratoire)
-13. [Migrer depuis l'ancienne structure à plat](#migrer-depuis-lancienne-structure-à-plat)
-14. [Limitations et précautions](#limitations-et-précautions)
-15. [Dépannage](#dépannage)
-16. [Vérifications de qualité](#vérifications-de-qualité)
-17. [Références](#références)
+3. [Created resources](#created-resources)
+4. [Providers and aliases](#providers-and-aliases)
+5. [Prerequisites and installation](#prerequisites-and-installation)
+6. [Anthropic authentication](#anthropic-authentication)
+7. [Variables and secrets](#variables-and-secrets)
+8. [Local state files](#local-state-files)
+9. [Procedure: bootstrap then dev](#procedure-bootstrap-then-dev)
+10. [Rebuilding the lab from scratch](#rebuilding-the-lab-from-scratch)
+11. [Deletion protection](#deletion-protection)
+12. [Destroying the lab](#destroying-the-lab)
+13. [Migrating from the old flat structure](#migrating-from-the-old-flat-structure)
+14. [Limitations and precautions](#limitations-and-precautions)
+15. [Troubleshooting](#troubleshooting)
+16. [Quality checks](#quality-checks)
+17. [References](#references)
 
-## Vocabulaire
+## Terminology
 
-| Terme | Signification |
+| Term | Meaning |
 |---|---|
-| **Provider** | Plugin qui permet à Terraform de parler à un service (ici l'API Anthropic). |
-| **Alias de provider** | Nom donné à une configuration particulière d'un provider. Ici `admin` et `dev` sont deux « identités » différentes du même provider. |
-| **State** | Fichier où Terraform note les ressources qu'il a créées. Sans lui, Terraform ne sait plus ce qu'il gère. |
-| **Workspace Anthropic** | Espace cloisonné d'une organisation Anthropic (clés API, agents, limites). À ne pas confondre avec les *workspaces Terraform*, qui ne sont pas utilisés ici. |
-| **Managed Agent** | Agent Claude hébergé par Anthropic : un modèle, un prompt système et des outils. |
-| **Cloud Environment** | Conteneur isolé dans lequel les outils de l'agent s'exécutent. |
-| **Profil `ant`** | Configuration de connexion enregistrée par la CLI `ant` (`ant auth login`). |
-| **Deletion protection** | Garde-fou du provider : il refuse de détruire ou remplacer une ressource tant qu'il est actif. |
+| **Provider** | Plugin that lets Terraform communicate with a service (here, the Anthropic API). |
+| **Provider alias** | Name assigned to a specific provider configuration. Here, `admin` and `dev` are two different "identities" of the same provider. |
+| **State** | File where Terraform records the resources it has created. Without it, Terraform no longer knows what it manages. |
+| **Anthropic workspace** | Isolated space within an Anthropic organization (API keys, agents, limits). Not to be confused with *Terraform workspaces*, which are not used here. |
+| **Managed Agent** | Claude agent hosted by Anthropic: a model, a system prompt, and tools. |
+| **Cloud Environment** | Isolated container in which the agent's tools run. |
+| **`ant` profile** | Connection configuration saved by the `ant` CLI (`ant auth login`). |
+| **Deletion protection** | Provider safeguard: it refuses to destroy or replace a resource while this protection is enabled. |
 
 ## Architecture
 
-Le projet contient **deux configurations Terraform indépendantes**, chacune avec son propre state :
+The project contains **two independent Terraform configurations**, each with its own state:
 
 ```
-bootstrap/  ──apply──▶  4 workspaces  ──(state local lu par dev/)──▶  dev/  ──apply──▶  agent + environment
-(profil admin)                                                       (clé API du workspace dev)
+bootstrap/  ──apply──▶  4 workspaces  ──(local state read by dev/)──▶  dev/  ──apply──▶  agent + environment
+(admin profile)                                                      (dev workspace API key)
 ```
 
-**Pourquoi deux configurations ?** Le provider s'authentifie *avant* de planifier, et c'est l'identifiant
-utilisé qui détermine le workspace dans lequel il agit. Un seul `apply` ne peut donc pas à la fois créer
-le workspace `dev` et y créer un agent. La documentation officielle recommande exactement ce découpage
-en deux configurations (« Use a workspace that Terraform creates »).
+**Why two configurations?** The provider authenticates *before* planning, and the credentials used
+determine which workspace it operates in. A single `apply` therefore cannot both create the `dev`
+workspace and create an agent in it. The official documentation recommends exactly this split
+into two configurations ("Use a workspace that Terraform creates").
 
-### Arborescence
+### Directory structure
 
 ```
 .
 ├── README.md
 ├── .gitignore
-├── terraform.tfvars.example     # modèle du fichier de variables partagé (sans secret)
-├── terraform.tfvars             # TON fichier réel : ignoré par Git, jamais commité
-├── bootstrap/                   # configuration n°1 : l'organisation
-│   ├── .terraform.lock.hcl      # version exacte du provider (à commiter)
-│   ├── main.tf                  # version de Terraform et du provider
-│   ├── providers.tf             # provider anthropic, alias « admin »
+├── terraform.tfvars.example     # shared variables file template (no secrets)
+├── terraform.tfvars             # YOUR actual file: ignored by Git, never committed
+├── bootstrap/                   # configuration #1: the organization
+│   ├── .terraform.lock.hcl      # exact provider version (commit this file)
+│   ├── main.tf                  # Terraform and provider versions
+│   ├── providers.tf             # anthropic provider, "admin" alias
 │   ├── variables.tf             # organization_id, deletion_protection
-│   ├── workspaces.tf            # les quatre workspaces
-│   └── outputs.tf               # IDs des workspaces
-└── dev/                         # configuration n°2 : le contenu du workspace dev
+│   ├── workspaces.tf            # the four workspaces
+│   └── outputs.tf               # workspace IDs
+└── dev/                         # configuration #2: the contents of the dev workspace
     ├── .terraform.lock.hcl
-    ├── main.tf                  # version de Terraform et du provider
-    ├── providers.tf             # provider anthropic, alias « dev »
-    ├── bootstrap_state.tf       # lit l'ID du workspace dev dans le state de bootstrap/
+    ├── main.tf                  # Terraform and provider versions
+    ├── providers.tf             # anthropic provider, "dev" alias
+    ├── bootstrap_state.tf       # reads the dev workspace ID from the bootstrap/ state
     ├── variables.tf             # organization_id, dev_api_key, deletion_protection
-    ├── locals.tf                # metadata commun
-    ├── agents.tf                # le Managed Agent
-    ├── environments.tf          # le Cloud Environment
-    └── outputs.tf               # IDs de l'agent et de l'environment
+    ├── locals.tf                # shared metadata
+    ├── agents.tf                # the Managed Agent
+    ├── environments.tf          # the Cloud Environment
+    └── outputs.tf               # agent and environment IDs
 ```
 
-### Comment dev/ retrouve le workspace créé par bootstrap/
+### How dev/ finds the workspace created by bootstrap/
 
-`dev/bootstrap_state.tf` utilise la source de données `terraform_remote_state` (backend `local`) pour
-lire les **outputs** du fichier `bootstrap/terraform.tfstate`. Le provider `dev` reçoit ainsi
-automatiquement le `workspace_id` du workspace créé par `bootstrap/`. Conséquences :
+`dev/bootstrap_state.tf` uses the `terraform_remote_state` data source (`local` backend) to
+read the **outputs** from `bootstrap/terraform.tfstate`. The `dev` provider therefore automatically
+receives the `workspace_id` of the workspace created by `bootstrap/`. As a result:
 
-- aucun ID à recopier à la main, même après une reconstruction du laboratoire ;
-- l'ancienne variable `dev_workspace_id` n'existe plus : si ton `terraform.tfvars` la contient encore,
-  sa valeur est **ignorée** (Terraform affiche un avertissement, c'est normal) ;
-- l'ordre est imposé : `bootstrap/` d'abord, `dev/` ensuite (et l'inverse pour la destruction).
+- No IDs need to be copied manually, even after rebuilding the lab.
+- The old `dev_workspace_id` variable no longer exists: if your `terraform.tfvars` still contains it,
+  its value is **ignored** (Terraform displays a warning; this is expected).
+- The order is fixed: `bootstrap/` first, then `dev/` (and the reverse when destroying resources).
 
-## Ressources créées
+## Created resources
 
 ### bootstrap/ (provider `anthropic.admin`)
 
-| Ressource Terraform | Nom Anthropic | Rôle |
+| Terraform resource | Anthropic name | Role |
 |---|---|---|
-| `anthropic_workspace.dev` | `dev` | Workspace de développement (couleur `#00ff48`) |
-| `anthropic_workspace.stg` | `stg` | Workspace de pré-production (`#ff9900`) |
-| `anthropic_workspace.qual` | `qual` | Workspace de qualification (`#ae00ff`) |
-| `anthropic_workspace.prd` | `prd` | Workspace de production (`#ff0000`), protégé en plus par `prevent_destroy` |
+| `anthropic_workspace.dev` | `dev` | Development workspace (color `#00ff48`) |
+| `anthropic_workspace.stg` | `stg` | Staging workspace (`#ff9900`) |
+| `anthropic_workspace.qual` | `qual` | Quality assurance workspace (`#ae00ff`) |
+| `anthropic_workspace.prd` | `prd` | Production workspace (`#ff0000`), also protected by `prevent_destroy` |
 
-Chaque workspace porte les tags `project`, `env`, `team` et `managed_by`.
+Each workspace has the `project`, `env`, `team`, and `managed_by` tags.
 
 ### dev/ (provider `anthropic.dev`)
 
-| Ressource Terraform | Nom Anthropic | Rôle |
+| Terraform resource | Anthropic name | Role |
 |---|---|---|
-| `anthropic_beta_environment.dev` | `ant-tf-lab-dev-env` | Conteneur cloud, réseau **limité** : gestionnaires de paquets autorisés + 4 hôtes (`registry.terraform.io`, `developer.hashicorp.com`, `github.com`, `platform.claude.com`) |
-| `anthropic_beta_agent.dev` | `ant-tf-lab-dev-assistant` | Modèle `claude-sonnet-5-5`, effort `medium`, prompt système « assistant technique Terraform et cloud », outils intégrés avec `web_search` et `web_fetch` **désactivés** |
+| `anthropic_beta_environment.dev` | `ant-tf-lab-dev-env` | Cloud container, **limited** network: package managers allowed + 4 hosts (`registry.terraform.io`, `developer.hashicorp.com`, `github.com`, `platform.claude.com`) |
+| `anthropic_beta_agent.dev` | `ant-tf-lab-dev-assistant` | Model `claude-sonnet-5-5`, `medium` effort, "Terraform and cloud technical assistant" system prompt, built-in tools with `web_search` and `web_fetch` **disabled** |
 
-L'agent et l'environment portent un `metadata` aux mêmes clés/valeurs que les tags du workspace `dev`
-(ces deux ressources n'ont pas d'argument `tags`, mais `metadata`).
+The agent and environment have `metadata` with the same keys and values as the `dev` workspace tags
+(these two resources use a `metadata` argument rather than `tags`).
 
-## Providers et alias
+## Providers and aliases
 
-Le provider est déclaré dans `main.tf` de chaque répertoire :
+The provider is declared in each directory's `main.tf`:
 
 ```hcl
 required_providers {
   anthropic = {
     source  = "anthropics/anthropic"
-    version = "~> 0.2.0"   # 0.2.x uniquement
+    version = "~> 0.2.0"   # 0.2.x only
   }
 }
 ```
 
-| Répertoire | Alias | Authentification | Utilisé par |
+| Directory | Alias | Authentication | Used by |
 |---|---|---|---|
-| `bootstrap/` | `anthropic.admin` | profil `ant` nommé `admin` (identifiant organisation) | les 4 workspaces |
-| `dev/` | `anthropic.dev` | clé API du workspace dev + `workspace_id` lu depuis bootstrap | l'agent, l'environment |
+| `bootstrap/` | `anthropic.admin` | `ant` profile named `admin` (organization credentials) | the 4 workspaces |
+| `dev/` | `anthropic.dev` | dev workspace API key + `workspace_id` read from bootstrap | the agent and environment |
 
-Il n'y a **pas de provider par défaut** : chaque ressource indique explicitement son provider
-(`provider = anthropic.admin` ou `provider = anthropic.dev`). C'est voulu, pour qu'aucune ressource ne
-puisse agir avec la mauvaise identité par accident.
+There is **no default provider**: each resource explicitly specifies its provider
+(`provider = anthropic.admin` or `provider = anthropic.dev`). This is intentional, so that no resource
+can accidentally use the wrong identity.
 
-Le fichier `.terraform.lock.hcl` fige la version exacte du provider et ses empreintes (hashes). Il est
-commité dans les deux répertoires ; ne le supprime pas.
+The `.terraform.lock.hcl` file pins the exact provider version and its hashes. It is committed
+in both directories; do not delete it.
 
-## Prérequis et installation
+## Prerequisites and installation
 
-- **Terraform ≥ 1.11** — [installation](https://developer.hashicorp.com/terraform/install). Vérifier : `terraform version`.
-- **CLI `ant`** (pour l'authentification admin) — [guide d'installation](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart#installation).
-  Exemple sur macOS : `brew install anthropics/tap/ant`. Vérifier : `ant --version`.
-- Un compte **administrateur** de l'organisation Anthropic, avec accès à Claude Managed Agents.
+- **Terraform ≥ 1.11** — [installation](https://developer.hashicorp.com/terraform/install). Check: `terraform version`.
+- **`ant` CLI** (for admin authentication) — [installation guide](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart#installation).
+  Example on macOS: `brew install anthropics/tap/ant`. Check: `ant --version`.
+- An **administrator** account for the Anthropic organization, with access to Claude Managed Agents.
 - Git.
 
-## Authentification Anthropic
+## Anthropic authentication
 
-Deux identités sont utilisées, une par configuration.
+Two identities are used, one per configuration.
 
-### 1. Identité admin (bootstrap/)
+### 1. Admin identity (bootstrap/)
 
-Elle crée les workspaces, ce qui demande des droits d'administration de l'organisation :
+This identity creates the workspaces, which requires organization administrator permissions:
 
 ```bash
 ant auth login --profile admin --scope org:admin
-ant auth status          # affiche notamment l'identifiant de l'organisation
+ant auth status          # displays the organization ID, among other details
 ```
 
-Le provider `admin` est configuré avec `profile = "admin"` : il n'utilise que ce profil et **ignore**
-`ANTHROPIC_API_KEY` et `ANTHROPIC_AUTH_TOKEN`, même s'ils sont définis dans ton shell.
+The `admin` provider is configured with `profile = "admin"`: it only uses this profile and **ignores**
+`ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, even if they are set in your shell.
 
-### 2. Clé API du workspace dev (dev/)
+### 2. Dev workspace API key (dev/)
 
-Terraform ne crée pas cette clé : après l'`apply` de `bootstrap/`, crée-la à la main dans la
-[Claude Console](https://platform.claude.com/), **dans le workspace `dev`**, puis place-la dans
-`terraform.tfvars` (variable `dev_api_key`, voir ci-dessous). Une clé limitée à un workspace est le
-moindre privilège recommandé : si elle fuite, seul ce workspace est touché.
+Terraform does not create this key: after applying `bootstrap/`, create it manually in the
+[Claude Console](https://platform.claude.com/), **in the `dev` workspace**, then put it in
+`terraform.tfvars` (the `dev_api_key` variable, see below). A workspace-scoped key is the recommended
+least-privilege approach: if it leaks, only that workspace is affected.
 
-Le provider `dev` vérifie que la clé appartient bien au workspace attendu et à la bonne organisation ; il
-s'arrête avec une erreur sinon.
+The `dev` provider checks that the key belongs to the expected workspace and organization;
+otherwise, it stops with an error.
 
-## Variables et secrets
+## Variables and secrets
 
-Un **seul** fichier de variables, à la racine du dépôt, partagé par les deux configurations :
-`terraform.tfvars` (ignoré par Git). Pars du modèle :
+A **single** variables file at the repository root is shared by both configurations:
+`terraform.tfvars` (ignored by Git). Start from the template:
 
 ```bash
-cp terraform.tfvars.example terraform.tfvars    # puis remplis les valeurs
+cp terraform.tfvars.example terraform.tfvars    # then fill in the values
 ```
 
 | Variable | bootstrap/ | dev/ | Description |
 |---|:-:|:-:|---|
-| `organization_id` | ✔ | ✔ | UUID de l'organisation (Console > Organization settings, ou `ant auth status`) |
-| `dev_api_key` | — | ✔ | Clé API du workspace dev, **sensible** |
-| `deletion_protection` | ✔ | ✔ | `true` par défaut ; passé à `false` seulement pour détruire (voir plus bas) |
+| `organization_id` | ✔ | ✔ | Organization UUID (Console > Organization settings, or `ant auth status`) |
+| `dev_api_key` | — | ✔ | Dev workspace API key, **sensitive** |
+| `deletion_protection` | ✔ | ✔ | Defaults to `true`; set to `false` only to destroy resources (see below) |
 
-Chaque commande reçoit le fichier avec `-var-file=../terraform.tfvars`. Terraform charge ce fichier
-*tel quel* dans chaque répertoire : une variable qu'une configuration ne déclare pas (par exemple
-`dev_api_key` pour `bootstrap/`) est ignorée avec un **avertissement** sans gravité (`Value for undeclared
-variable`). Ajoute `-compact-warnings` pour le raccourcir.
+Each command receives the file through `-var-file=../terraform.tfvars`. Terraform loads this file
+*as is* in each directory: a variable that a configuration does not declare (for example,
+`dev_api_key` in `bootstrap/`) is ignored with a harmless **warning** (`Value for undeclared
+variable`). Add `-compact-warnings` to shorten it.
 
-Règles sur les secrets :
+Rules for secrets:
 
-- Aucun secret dans un fichier versionné. `*.tfvars`, `*.tfstate` et les plans sont dans `.gitignore`.
-- Ne mets jamais de clé dans un bloc `provider` ou dans un `.tf` : tout ce qui y figure se retrouve dans
-  les fichiers de plan.
-- Un fichier de plan sauvegardé (`terraform plan -out=...`) contient les valeurs des variables, secrets
-  compris, en clair. Il est ignoré par Git ; supprime-le après usage.
-- Le state ne contient pas la configuration des providers, mais il contient en clair la configuration
-  des ressources (prompt système, etc.). Traite-le comme confidentiel.
+- No secrets in version-controlled files. `*.tfvars`, `*.tfstate`, and plans are listed in `.gitignore`.
+- Never put a key in a `provider` block or a `.tf` file: everything in those files ends up in
+  plan files.
+- A saved plan file (`terraform plan -out=...`) contains variable values, including secrets,
+  in plain text. It is ignored by Git; delete it after use.
+- The state does not contain provider configuration, but it does contain resource configuration
+  (system prompt, etc.) in plain text. Treat it as confidential.
 
-## States locaux
+## Local state files
 
-Il n'y a **pas de backend distant**. Chaque configuration a son state dans son propre répertoire :
+There is **no remote backend**. Each configuration keeps its state in its own directory:
 
 ```
 bootstrap/terraform.tfstate     # workspaces
 dev/terraform.tfstate           # agent + environment
 ```
 
-- Ces fichiers sont ignorés par Git (`*.tfstate`, `*.tfstate.*`). **Sauvegarde-les** (hors du dépôt) :
-  s'ils sont perdus, Terraform ne sait plus qu'il a créé ces ressources et tenterait de les recréer.
-- `dev/` lit en lecture seule `bootstrap/terraform.tfstate` ; ne déplace pas ce fichier.
-- Un seul opérateur à la fois : un state local n'a pas de verrou partagé.
+- These files are ignored by Git (`*.tfstate`, `*.tfstate.*`). **Back them up** (outside the repository):
+  if they are lost, Terraform no longer knows it created these resources and would try to recreate them.
+- `dev/` reads `bootstrap/terraform.tfstate` without modifying it; do not move this file.
+- Only one operator at a time: local state has no shared lock.
 
-## Procédure : bootstrap puis dev
+## Procedure: bootstrap then dev
 
-Toutes les commandes se lancent **depuis la racine du dépôt**. `-chdir=<dossier>` indique à Terraform
-dans quelle configuration travailler (équivalent à `cd <dossier>`, et le chemin `../terraform.tfvars` est
-alors relatif à ce dossier).
+Run all commands **from the repository root**. `-chdir=<directory>` tells Terraform
+which configuration to work in (equivalent to `cd <directory>`, with the `../terraform.tfvars` path
+then relative to that directory).
 
-### Étape 1 — bootstrap/ : créer les workspaces
+### Step 1 — bootstrap/: create the workspaces
 
 ```bash
-terraform -chdir=bootstrap init                                      # télécharge le provider (version du lock file)
-terraform -chdir=bootstrap validate                                  # vérifie la syntaxe
-terraform -chdir=bootstrap plan  -var-file=../terraform.tfvars       # montre ce qui sera créé : 4 workspaces
-terraform -chdir=bootstrap apply -var-file=../terraform.tfvars       # crée (demande « yes »)
-terraform -chdir=bootstrap output                                    # affiche workspace_ids et dev_workspace_id
+terraform -chdir=bootstrap init                                   # downloads the provider (lock file version)
+terraform -chdir=bootstrap validate                               # checks syntax
+terraform -chdir=bootstrap plan  -var-file=../terraform.tfvars      # shows what will be created: 4 workspaces
+terraform -chdir=bootstrap apply -var-file=../terraform.tfvars      # creates them (prompts for "yes")
+terraform -chdir=bootstrap output                                 # displays workspace_ids and dev_workspace_id
 ```
 
-### Étape 2 — à la main : créer la clé API du workspace dev
+### Step 2 — manually create the dev workspace API key
 
-Dans la Claude Console, ouvre le workspace `dev`, crée une clé API et copie-la dans
-`terraform.tfvars` (`dev_api_key = "..."`). Ne la colle nulle part ailleurs.
+In the Claude Console, open the `dev` workspace, create an API key, and copy it into
+`terraform.tfvars` (`dev_api_key = "..."`). Do not paste it anywhere else.
 
-### Étape 3 — dev/ : créer l'environment et l'agent
+### Step 3 — dev/: create the environment and agent
 
 ```bash
 terraform -chdir=dev init
 terraform -chdir=dev validate
-terraform -chdir=dev plan  -var-file=../terraform.tfvars             # 2 ressources : environment + agent
+terraform -chdir=dev plan  -var-file=../terraform.tfvars             # 2 resources: environment + agent
 terraform -chdir=dev apply -var-file=../terraform.tfvars
 terraform -chdir=dev output
 ```
 
-`plan` n'écrit rien : il liste les changements prévus. `apply` les exécute. Relis toujours le plan.
+`plan` does not write anything: it lists the proposed changes. `apply` executes them. Always review the plan.
 
-### Étape 4 — contrôle
+### Step 4 — verification
 
-Relance un `plan` dans chaque répertoire : il doit afficher `No changes`. Sinon, ne passe pas à autre
-chose avant d'avoir compris pourquoi.
+Run `plan` again in each directory: it should display `No changes`. If not, do not move on
+until you understand why.
 
-## Reconstruire le laboratoire de zéro
+## Rebuilding the lab from scratch
 
-À partir d'un clone neuf, sans aucune ressource existante :
+Starting from a fresh clone, with no existing resources:
 
-1. Installer Terraform ≥ 1.11 et la CLI `ant` ([prérequis](#prérequis-et-installation)).
-2. `git clone` du dépôt, puis `cp terraform.tfvars.example terraform.tfvars`.
-3. `ant auth login --profile admin --scope org:admin`, puis noter l'identifiant d'organisation
-   (`ant auth status`) et le mettre dans `organization_id`.
-4. Exécuter l'[étape 1](#étape-1--bootstrap--créer-les-workspaces) (bootstrap).
-5. Créer la clé API du workspace `dev` dans la Console et la mettre dans `dev_api_key`
-   ([étape 2](#étape-2--à-la-main--créer-la-clé-api-du-workspace-dev)).
-6. Exécuter l'[étape 3](#étape-3--dev--créer-lenvironment-et-lagent) (dev).
-7. Contrôler avec `plan` ([étape 4](#étape-4--contrôle)).
+1. Install Terraform ≥ 1.11 and the `ant` CLI ([prerequisites](#prerequisites-and-installation)).
+2. Run `git clone` for the repository, then `cp terraform.tfvars.example terraform.tfvars`.
+3. Run `ant auth login --profile admin --scope org:admin`, then note the organization ID
+   (`ant auth status`) and put it in `organization_id`.
+4. Follow [step 1](#step-1--bootstrap-create-the-workspaces) (bootstrap).
+5. Create the `dev` workspace API key in the Console and put it in `dev_api_key`
+   ([step 2](#step-2--manually-create-the-dev-workspace-api-key)).
+6. Follow [step 3](#step-3--dev-create-the-environment-and-agent) (dev).
+7. Verify with `plan` ([step 4](#step-4--verification)).
 
-Pour **détruire puis reconstruire** un laboratoire existant : [Détruire le laboratoire](#détruire-le-laboratoire),
-puis les étapes 1 à 4 ci-dessus (la clé API est à recréer, puisque l'ancien workspace est archivé).
+To **destroy and rebuild** an existing lab: follow [Destroying the lab](#destroying-the-lab),
+then steps 1 through 4 of the procedure above (create a new API key, since the old workspace is archived).
 
-## Protection contre la suppression
+## Deletion protection
 
-Deux garde-fous indépendants :
+Two independent safeguards:
 
-1. **`deletion_protection`** (propre au provider). Disponible sur `anthropic_workspace`,
-   `anthropic_beta_agent` et `anthropic_beta_environment`. Tant qu'il vaut `true`, le provider refuse de
-   détruire ou de **remplacer** la ressource. Il est lu depuis le *state* : un même `apply` ne peut pas
-   le désactiver *et* détruire la ressource. Il vaut `true` par défaut ; ce projet l'écrit
-   explicitement via la variable `deletion_protection` (défaut `true`) dans chaque ressource.
-2. **`lifecycle { prevent_destroy = true }`** (propre à Terraform), uniquement sur le workspace
-   `prd`. Terraform refuse tout plan qui détruirait ou remplacerait cette ressource, ce qui bloque aussi
-   un `terraform destroy` complet de `bootstrap/`. Cet argument doit être une valeur littérale (pas une
-   variable) : on le modifie donc dans le fichier.
+1. **`deletion_protection`** (provider-specific). Available on `anthropic_workspace`,
+   `anthropic_beta_agent`, and `anthropic_beta_environment`. While it is `true`, the provider refuses to
+   destroy or **replace** the resource. It is read from the *state*: a single `apply` cannot
+   disable it *and* destroy the resource. It defaults to `true`; this project sets it explicitly
+   on every resource through the `deletion_protection` variable (default: `true`).
+2. **`lifecycle { prevent_destroy = true }`** (Terraform-specific), only on the `prd`
+   workspace. Terraform rejects any plan that would destroy or replace this resource, which also blocks
+   a full `terraform destroy` of `bootstrap/`. This argument must be a literal value (not a
+   variable), so it must be changed in the file.
 
-Un `destroy` accidentel est donc bloqué. La procédure volontaire est décrite ci-dessous.
+An accidental `destroy` is therefore blocked. The intentional destruction procedure is described below.
 
-## Détruire le laboratoire
+## Destroying the lab
 
-Principe : on retire les protections, puis on détruit, **dans l'ordre inverse de la création**
-(`dev/` avant `bootstrap/`), car `dev/` a besoin du state et du workspace de `bootstrap/`.
+The principle: remove the protections, then destroy resources **in reverse creation order**
+(`dev/` before `bootstrap/`), because `dev/` needs the state and workspace from `bootstrap/`.
 
-> Détruire un workspace ou un agent **l'archive** (il n'est plus utilisable) ; détruire un environment
-> le supprime. Garde la clé API du workspace dev jusqu'à la fin de l'étape A.
+> Destroying a workspace or agent **archives it** (it is no longer usable); destroying an environment
+> deletes it. Keep the dev workspace API key until the end of step A.
 
 ### A. dev/ (agent + environment)
 
 ```bash
-# 1. Désactive la protection (mise à jour sur place, rien n'est détruit). Relis le plan :
-#    seuls deletion_protection: true -> false doivent changer.
+# 1. Disable protection (in-place update, nothing is destroyed). Review the plan:
+#    the only changes should be deletion_protection: true -> false.
 terraform -chdir=dev apply   -var-file=../terraform.tfvars -var="deletion_protection=false"
-# 2. Détruit
+# 2. Destroy
 terraform -chdir=dev destroy -var-file=../terraform.tfvars -var="deletion_protection=false"
 ```
 
 ### B. bootstrap/ (workspaces)
 
-1. Dans `bootstrap/workspaces.tf`, ressource `prd`, remplace `prevent_destroy = true` par
-   `prevent_destroy = false` (ou supprime le bloc `lifecycle`).
-2. Lance :
+1. In `bootstrap/workspaces.tf`, in the `prd` resource, replace `prevent_destroy = true` with
+   `prevent_destroy = false` (or remove the `lifecycle` block).
+2. Run:
 
 ```bash
 terraform -chdir=bootstrap apply   -var-file=../terraform.tfvars -var="deletion_protection=false"
 terraform -chdir=bootstrap destroy -var-file=../terraform.tfvars -var="deletion_protection=false"
 ```
 
-3. Remets la protection dans le fichier : `git restore bootstrap/workspaces.tf` (ne le commite jamais à `false`).
+3. Restore protection in the file: `git restore bootstrap/workspaces.tf` (never commit it set to `false`).
 
-### C. Nettoyage
+### C. Cleanup
 
-- Révoque la clé API du workspace dev dans la Console et retire `dev_api_key` de `terraform.tfvars`.
-- Une fois les deux `destroy` terminés, les fichiers `terraform.tfstate*` sont vides de ressources ;
-  tu peux les supprimer pour repartir de zéro.
+- Revoke the dev workspace API key in the Console and remove `dev_api_key` from `terraform.tfvars`.
+- Once both `destroy` commands have completed, the `terraform.tfstate*` files contain no resources;
+  you can delete them to start from scratch.
 
-## Migrer depuis l'ancienne structure à plat
+## Migrating from the old flat structure
 
-Avant la séparation, tout était à la racine, avec **un seul state à la racine**
-(`./terraform.tfstate`). Le nouveau code n'y touche pas et n'a aucune migration de state : l'ancien
-laboratoire doit être **détruit avec l'ancien code, puis reconstruit** avec le nouveau.
+Before the split, everything was at the root, with **a single state file at the root**
+(`./terraform.tfstate`). The new code does not touch it and provides no state migration: the old
+lab must be **destroyed using the old code, then rebuilt** using the new code.
 
-Fais-le **avant** de fusionner la Pull Request (ou depuis un clone/worktree du dernier commit à plat,
-`81ccdf8`), car après la fusion il n'y a plus de fichier `.tf` à la racine :
+Do this **before** merging the pull request (or from a clone/worktree of the last flat-structure commit,
+`81ccdf8`), because after merging there are no `.tf` files left at the root:
 
-1. Dans l'ancien code, ajoute temporairement `deletion_protection = false` aux 6 ressources
+1. In the old code, temporarily add `deletion_protection = false` to all 6 resources
    (4 `anthropic_workspace`, `anthropic_beta_agent`, `anthropic_beta_environment`).
-2. `terraform apply` (relis le plan : seule la protection change), puis `terraform destroy`.
-3. Supprime ensuite les restes à la racine : `terraform.tfstate*` et `.terraform/`.
-4. Fusionne la PR, puis suis [Reconstruire le laboratoire de zéro](#reconstruire-le-laboratoire-de-zéro).
+2. Run `terraform apply` (review the plan: only protection changes), then `terraform destroy`.
+3. Then remove the leftovers at the root: `terraform.tfstate*` and `.terraform/`.
+4. Merge the PR, then follow [Rebuilding the lab from scratch](#rebuilding-the-lab-from-scratch).
 
-Dans l'ancien `terraform.tfvars`, la ligne `dev_workspace_id` devient inutile (ignorée).
+In the old `terraform.tfvars`, the `dev_workspace_id` line is no longer needed (it is ignored).
 
-## Limitations et précautions
+## Limitations and precautions
 
-- **Bêta.** Les arguments peuvent changer. La version 0.2.0 a notamment transformé en **objets** des
-  réglages qui étaient des chaînes : `effort = { medium = {} }` (et non `"medium"`),
-  `permission_policy = { always_allow = {} }` (et non `"always_allow"`). Un exemple de documentation
-  écrit pour la 0.1.0 ne fonctionne donc pas tel quel. Garde `~> 0.2.0` et lis le
-  [changelog](https://github.com/anthropics/terraform-provider-anthropic/blob/main/CHANGELOG.md) avant
-  toute montée de version ; commite toujours `.terraform.lock.hcl`.
-- **Chaque modification d'un agent publie une nouvelle version** côté serveur (attribut `version`).
-- **`destroy` archive** les workspaces et l'agent au lieu de les effacer. Je n'ai pas pu vérifier si le
-  nom d'un workspace archivé peut être réutilisé immédiatement lors d'une reconstruction : si la création
-  échoue sur le nom, consulte la Console.
-- **Le réseau limité s'applique aussi aux outils web de l'agent** : sous réseau limité, `web_search` et
-  `web_fetch` n'atteignent que les hôtes de `allowed_hosts` (l'accès aux gestionnaires de paquets n'y
-  compte pas). Ces deux outils sont désactivés dans la configuration actuelle de l'agent.
-- **Permissions des outils** : la politique par défaut du toolset (`always_allow`) est écrite
-  explicitement dans `dev/agents.tf`. Elle ne remplace pas les réglages faits au niveau d'une *session*.
-- **State local** : pas de verrou, pas de chiffrement, pas de partage entre personnes.
-- **Credentials sur la machine** : les provisioners et autres providers d'une configuration peuvent lire
-  les identifiants de ton environnement. N'exécute que du code de confiance.
-- Les **IDs** (`wrkspc_...`, agent, environment) changent à chaque reconstruction.
+- **Beta.** Arguments may change. In particular, version 0.2.0 converted some settings from strings
+  to **objects**: `effort = { medium = {} }` (not `"medium"`),
+  `permission_policy = { always_allow = {} }` (not `"always_allow"`). A documentation example
+  written for 0.1.0 therefore will not work as is. Keep `~> 0.2.0` and read the
+  [changelog](https://github.com/anthropics/terraform-provider-anthropic/blob/main/CHANGELOG.md) before
+  upgrading; always commit `.terraform.lock.hcl`.
+- **Every agent change publishes a new version** on the server (`version` attribute).
+- **`destroy` archives** the workspaces and agent instead of deleting them. I have not been able to
+  verify whether an archived workspace's name can be reused immediately when rebuilding: if creation
+  fails because of the name, check the Console.
+- **Limited networking also applies to the agent's web tools**: with limited networking, `web_search` and
+  `web_fetch` can only reach hosts in `allowed_hosts` (package manager access does not count
+  here). Both tools are disabled in the current agent configuration.
+- **Tool permissions**: the toolset's default policy (`always_allow`) is set explicitly
+  in `dev/agents.tf`. It does not override settings configured at the *session* level.
+- **Local state**: no locking, no encryption, no sharing between people.
+- **Credentials on the machine**: provisioners and other providers in a configuration can read
+  credentials from your environment. Only run trusted code.
+- **IDs** (`wrkspc_...`, agent, environment) change every time the lab is rebuilt.
 
-## Dépannage
+## Troubleshooting
 
-| Symptôme | Cause probable | Solution |
+| Symptom | Likely cause | Solution |
 |---|---|---|
-| `Unable to find remote state` dans `dev/` | `bootstrap/` n'a pas été appliqué (ou son state a été déplacé) | Applique `bootstrap/` d'abord ; vérifie que `bootstrap/terraform.tfstate` existe |
-| `Unsupported attribute ... dev_workspace_id` dans `dev/` | Le state de bootstrap existe mais n'a pas cet output (ancienne version) | Relance `terraform -chdir=bootstrap apply` |
-| Le provider `dev` refuse la clé | Clé d'un autre workspace/organisation, ou clé révoquée | Recrée une clé **dans le workspace dev** |
-| `Value for undeclared variable` | Le `terraform.tfvars` partagé contient des variables que cette configuration ne déclare pas | Normal, ignorable (`-compact-warnings`) |
-| `destroy` s'arrête sur la protection | `deletion_protection` vaut encore `true` dans le state | Procédure [Détruire le laboratoire](#détruire-le-laboratoire) |
-| `prevent_destroy` bloque le plan | Le workspace `prd` est protégé par Terraform | Étape B.1 de la destruction |
-| `terraform plan` échoue avec une valeur de type chaîne pour `effort` ou `permission_policy` | Syntaxe 0.1.0 | Utilise la syntaxe objet de la 0.2.0 |
+| `Unable to find remote state` in `dev/` | `bootstrap/` has not been applied (or its state was moved) | Apply `bootstrap/` first; check that `bootstrap/terraform.tfstate` exists |
+| `Unsupported attribute ... dev_workspace_id` in `dev/` | The bootstrap state exists but lacks this output (old version) | Run `terraform -chdir=bootstrap apply` again |
+| The `dev` provider rejects the key | Key belongs to another workspace/organization, or has been revoked | Create a new key **in the dev workspace** |
+| `Value for undeclared variable` | The shared `terraform.tfvars` contains variables this configuration does not declare | Expected, safe to ignore (`-compact-warnings`) |
+| `destroy` stops because of protection | `deletion_protection` is still `true` in the state | Follow [Destroying the lab](#destroying-the-lab) |
+| `prevent_destroy` blocks the plan | The `prd` workspace is protected by Terraform | Destruction step B.1 |
+| `terraform plan` fails with a string value for `effort` or `permission_policy` | 0.1.0 syntax | Use the 0.2.0 object syntax |
 
-## Vérifications de qualité
+## Quality checks
 
-Commandes sans effet sur l'infrastructure :
+Commands that do not affect infrastructure:
 
 ```bash
-terraform fmt -check -recursive        # formatage
+terraform fmt -check -recursive        # formatting
 terraform -chdir=bootstrap init && terraform -chdir=bootstrap validate
 terraform -chdir=dev       init && terraform -chdir=dev       validate
 ```
 
-## Références
+## References
 
-- [Terraform provider — démarrage](https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/terraform)
-- [Authentification du provider](https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/terraform/authentication)
-- [Comportement du provider (deletion protection, agents, workspaces)](https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/terraform/behavior)
-- [Documentation du provider sur le Registry](https://registry.terraform.io/providers/anthropics/anthropic/latest/docs)
-- [Dépôt officiel du provider](https://github.com/anthropics/terraform-provider-anthropic)
-- [Modèles Claude](https://platform.claude.com/docs/en/models/overview)
+- [Terraform provider — getting started](https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/terraform)
+- [Provider authentication](https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/terraform/authentication)
+- [Provider behavior (deletion protection, agents, workspaces)](https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/terraform/behavior)
+- [Provider documentation on the Registry](https://registry.terraform.io/providers/anthropics/anthropic/latest/docs)
+- [Official provider repository](https://github.com/anthropics/terraform-provider-anthropic)
+- [Claude models](https://platform.claude.com/docs/en/models/overview)
