@@ -8,6 +8,12 @@ resource "anthropic_beta_environment" "dev" {
       networking = {
         limited = {
           allow_package_managers = true
+          allowed_hosts = [
+            "registry.terraform.io",
+            "developer.hashicorp.com",
+            "github.com",
+            "platform.claude.com"
+          ]
         }
       }
     }
